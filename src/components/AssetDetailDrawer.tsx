@@ -28,6 +28,7 @@ import type {
 interface AssetDetailDrawerProps {
   asset: RwaAsset | null;
   onClose: () => void;
+  onSelectIssuer: (issuerId: string, name: string) => void;
   onEvidenceReceived: (entries: ApiEvidenceEntry[]) => void;
   onOpenEvidence: () => void;
 }
@@ -35,6 +36,7 @@ interface AssetDetailDrawerProps {
 export function AssetDetailDrawer({
   asset,
   onClose,
+  onSelectIssuer,
   onEvidenceReceived,
   onOpenEvidence,
 }: AssetDetailDrawerProps) {
@@ -332,7 +334,20 @@ export function AssetDetailDrawer({
                         </span>
                       </div>
                       <p className="mt-0.5 text-[11px] text-zinc-500">
-                        {tok.issuerName || "Independent Issuer"}
+                        {tok.issuerId && tok.issuerName ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onSelectIssuer(tok.issuerId!, tok.issuerName!);
+                            }}
+                            className="cursor-pointer underline-offset-2 hover:text-zinc-200 hover:underline"
+                          >
+                            {tok.issuerName}
+                          </button>
+                        ) : (
+                          tok.issuerName || "Independent Issuer"
+                        )}
                         {tok.cryptoId ? ` · CMC #${tok.cryptoId}` : ""}
                       </p>
                     </div>

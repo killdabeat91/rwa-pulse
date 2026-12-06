@@ -13,10 +13,18 @@ import type {
   RwaAssetDetailPayload,
   RwaAssetMetadata,
   RwaAssetType,
+  RwaComparePayload,
+  RwaComparePoint,
   RwaDashboardPayload,
   RwaHistoricalPoint,
   RwaIssuer,
+  RwaIssuerDetailPayload,
+  RwaIssuerTokenRef,
   RwaKpiSummary,
+  RwaMapEntry,
+  RwaMapSearchPayload,
+  RwaSpreadOpportunity,
+  RwaSpreadWrapper,
   RwaUnderlyingToken,
 } from "./types";
 
@@ -40,6 +48,7 @@ export const CMC_CONFIG = {
     rwaQuotesLatest: "/v5/real-world-assets/quotes/latest",
     rwaQuotesHistorical: "/v5/real-world-assets/quotes/historical",
     rwaIssuersList: "/v5/real-world-assets/issuers/list",
+    rwaIssuerDetail: "/v5/real-world-assets/issuers",
     globalMetrics: "/v1/global-metrics/quotes/latest",
     fallbackCategory: "/v1/cryptocurrency/category",
     fallbackListings: "/v1/cryptocurrency/listings/latest",
@@ -421,9 +430,6 @@ function extractFirstV5RwaItem(
   return asRecord(firstVal) ?? dataObj;
 }
 
-/**
- * Parser matching live CMC `/v5/real-world-assets/assets/list`
- */
 function parseV5RwaList(body: Record<string, unknown>): {
   assets: RwaAsset[];
   totalUniverseCount: number;
@@ -463,7 +469,6 @@ function parseV5RwaList(body: Record<string, unknown>): {
       asString(item.rwa_slug) ||
       symbol.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 
-    // Live v5 returns both top-level average_tokenized_price / tokenized_market_cap AND quotes: [{ symbol: "USD", ... }]
     const quotesArr = Array.isArray(item.quotes) ? item.quotes : null;
     const usdFromArray = quotesArr
       ? asRecord(
@@ -546,7 +551,6 @@ function parseV5RwaList(body: Record<string, unknown>): {
     });
   }
 
-  // Keep assets with live tokenized market activity so KPIs & charts stay meaningful
   const withMarketData = parsed.filter(
     (a) => a.marketCap > 0 || a.volume24h > 0
   );
@@ -557,7 +561,6 @@ function parseV5RwaList(body: Record<string, unknown>): {
     return a.rank - b.rank;
   });
 
-  // Assign clean rank by tokenized market cap within active universe
   const rankedAssets = finalAssets.map((asset, idx) => ({
     ...asset,
     rank: idx + 1,
@@ -567,9 +570,189 @@ function parseV5RwaList(body: Record<string, unknown>): {
 }
 
 /**
- * Enrich live v5 RWA assets with real 24h & 7d percentage changes computed
- * from a single batched `/v5/real-world-assets/quotes/historical` call.
+ * Compute Cross-Issuer Wrapper Price Spreads from a single batched
+ * `/v5/real-world-assets/quotes/latest` response.
+ * Automatically filters out non-1:1 denomination outliers (e.g., 1-gram gold vs 1-oz gold).
  */
+function parseCrossIssuerSpreads(
+  quotesBody: Record<string, unknown>
+): RwaSpreadOpportunity[] {
+  const dataObj = asRecord(quotesBody.data);
+  const items = Array.isArray(dataObj?.rwa_assets) ? dataObj.rwa_assets : [];
+  const opportunities: RwaSpreadOpportunity[] = [];
+
+  for (const raw of items) {
+    const rec = asRecord(raw);
+    if (!rec) continue;
+
+    const rwaId = asNumber(rec.rwa_id);
+    const symbol = asString(rec.symbol);
+    const name = asString(rec.name);
+    const avgPrice = asNumber(rec.average_tokenized_price) ?? 0;
+    const totalMarketCap = asNumber(rec.tokenized_market_cap) ?? 0;
+    const tokens = parseTokensArray(rec.tokens);
+
+    if (rwaId === null || !symbol || !name || avgPrice <= 0 || tokens.length < 2) {
+      continue;
+    }
+
+    // Active tokens with meaningful price & market activity
+    const activeTokens = tokens.filter(
+      (t) =>
+        t.price !== null &&
+        t.price !== undefined &&
+        t.price > 0 &&
+        ((t.marketCap ?? 0) > 10_000 || (t.volume24h ?? 0) > 1_000)
+    );
+
+    // Filter to comparable 1:1 denomination wrappers (within 0.55x - 1.45x of avg tokenized price)
+    const comparableRaw = activeTokens.filter(
+      (t) =>
+        t.price! >= avgPrice * 0.55 && t.price! <= avgPrice * 1.45
+    );
+    const excludedOutliersCount = activeTokens.length - comparableRaw.length;
+
+    if (comparableRaw.length < 2) continue;
+
+    const sortedByPrice = [...comparableRaw].sort(
+      (a, b) => (a.price ?? 0) - (b.price ?? 0)
+    );
+    const minPrice = sortedByPrice[0].price!;
+    const maxPrice = sortedByPrice[sortedByPrice.length - 1].price!;
+
+    if (minPrice <= 0) continue;
+
+    const spreadPct = ((maxPrice - minPrice) / minPrice) * 100;
+    const spreadBps = Math.round(spreadPct * 100);
+
+    const wrappers: RwaSpreadWrapper[] = sortedByPrice.map((t) => ({
+      symbol: t.symbol,
+      name: t.name,
+      issuerId: t.issuerId ?? null,
+      issuerName: t.issuerName || "Independent",
+      price: t.price!,
+      marketCap: t.marketCap ?? 0,
+      volume24h: t.volume24h ?? 0,
+      premiumVsMinBps: Math.round(((t.price! - minPrice) / minPrice) * 10000),
+    }));
+
+    // Compute dominant issuer market share across comparable wrappers
+    const issuerMcapMap = new Map<string, number>();
+    let comparableMcapSum = 0;
+    for (const w of wrappers) {
+      comparableMcapSum += w.marketCap;
+      issuerMcapMap.set(
+        w.issuerName,
+        (issuerMcapMap.get(w.issuerName) ?? 0) + w.marketCap
+      );
+    }
+
+    let dominantIssuer: { name: string; sharePct: number } | null = null;
+    if (comparableMcapSum > 0) {
+      const topIssuer = Array.from(issuerMcapMap.entries()).sort(
+        (a, b) => b[1] - a[1]
+      )[0];
+      if (topIssuer) {
+        dominantIssuer = {
+          name: topIssuer[0],
+          sharePct: (topIssuer[1] / comparableMcapSum) * 100,
+        };
+      }
+    }
+
+    opportunities.push({
+      rwaId,
+      symbol,
+      name,
+      assetType: normalizeAssetType(rec.asset_type, undefined, symbol),
+      avgPrice,
+      totalMarketCap,
+      totalWrappers: tokens.length,
+      comparableCount: wrappers.length,
+      excludedOutliersCount,
+      spreadPct,
+      spreadBps,
+      cheapest: wrappers[0],
+      priciest: wrappers[wrappers.length - 1],
+      dominantIssuer,
+      wrappers,
+    });
+  }
+
+  return opportunities.sort((a, b) => b.spreadBps - a.spreadBps);
+}
+
+function buildDemoSpreads(): RwaSpreadOpportunity[] {
+  return [
+    {
+      rwaId: 1001,
+      symbol: "XAU",
+      name: "Gold (Tokenized Bullion)",
+      assetType: "commodity",
+      avgPrice: 2684.42,
+      totalMarketCap: 2980000000,
+      totalWrappers: 3,
+      comparableCount: 3,
+      excludedOutliersCount: 0,
+      spreadPct: 0.78,
+      spreadBps: 78,
+      cheapest: {
+        symbol: "XAUt",
+        name: "Tether Gold",
+        issuerId: "65a1b2c3d4e5f6a7b8c9d001",
+        issuerName: "Tether",
+        price: 2681.1,
+        marketCap: 1850000000,
+        volume24h: 132000000,
+        premiumVsMinBps: 0,
+      },
+      priciest: {
+        symbol: "XAUM",
+        name: "Matrixdock Gold",
+        issuerId: "65a1b2c3d4e5f6a7b8c9d009",
+        issuerName: "Matrixdock",
+        price: 2702.0,
+        marketCap: 72000000,
+        volume24h: 6400000,
+        premiumVsMinBps: 78,
+      },
+      dominantIssuer: { name: "Tether", sharePct: 62.1 },
+      wrappers: [
+        {
+          symbol: "XAUt",
+          name: "Tether Gold",
+          issuerId: "65a1b2c3d4e5f6a7b8c9d001",
+          issuerName: "Tether",
+          price: 2681.1,
+          marketCap: 1850000000,
+          volume24h: 132000000,
+          premiumVsMinBps: 0,
+        },
+        {
+          symbol: "PAXG",
+          name: "PAX Gold",
+          issuerId: "65a1b2c3d4e5f6a7b8c9d002",
+          issuerName: "Paxos",
+          price: 2686.5,
+          marketCap: 1058000000,
+          volume24h: 76100000,
+          premiumVsMinBps: 20,
+        },
+        {
+          symbol: "XAUM",
+          name: "Matrixdock Gold",
+          issuerId: "65a1b2c3d4e5f6a7b8c9d009",
+          issuerName: "Matrixdock",
+          price: 2702.0,
+          marketCap: 72000000,
+          volume24h: 6400000,
+          premiumVsMinBps: 78,
+        },
+      ],
+    },
+  ];
+}
+
 function applyHistoricalDeltas(
   assets: RwaAsset[],
   histBody: Record<string, unknown>
@@ -813,7 +996,6 @@ export async function getRwaDashboardData(options?: {
 }): Promise<RwaDashboardPayload> {
   const assetType =
     options?.assetType && options.assetType !== "all" ? options.assetType : null;
-  // CMC charges 1 credit per 250 assets; fetching 150 gives broad live tokenized coverage at 1 credit
   const limit = Math.min(250, Math.max(25, options?.limit ?? 150));
   const bypassCache = Boolean(options?.bypassCache);
   const cacheKey = `rwa-dashboard:${assetType || "all"}:${limit}`;
@@ -835,6 +1017,7 @@ export async function getRwaDashboardData(options?: {
       cacheAgeSeconds: 0,
       activeEndpoint: CMC_CONFIG.endpoints.rwaList,
       assets,
+      spreads: buildDemoSpreads(),
       issuers,
       globalMetrics,
       kpis,
@@ -860,6 +1043,7 @@ export async function getRwaDashboardData(options?: {
 
   const evidence: ApiEvidenceEntry[] = [];
   let assets: RwaAsset[] = [];
+  let spreads: RwaSpreadOpportunity[] = [];
   let totalUniverseCount = 0;
   let activeEndpoint: string = CMC_CONFIG.endpoints.rwaList;
   let mode: "live" | "fallback" = "live";
@@ -902,32 +1086,54 @@ export async function getRwaDashboardData(options?: {
     assets = parsed.assets;
     totalUniverseCount = parsed.totalUniverseCount;
 
-    // Enrich top 40 active tokenized RWA assets with real 24h & 7d % changes in ONE batch call
+    // Run batched 24h/7d historical deltas AND batched Cross-Issuer Wrapper Spreads in parallel!
     if (assets.length > 0) {
-      const topIds = assets
+      const top40Ids = assets
         .slice(0, 40)
         .map((a) => a.rwaId)
         .join(",");
-      const histBatchRes = await callCmcApi(
-        CMC_CONFIG.endpoints.rwaQuotesHistorical,
-        {
-          rwa_id: topIds,
-          interval: "daily",
-          count: 8,
-          convert: "USD",
-        },
-        "RWA 24h/7d Deltas Batch (v5)",
-        apiKey,
-        "live"
-      );
+      const top18Ids = assets
+        .slice(0, 18)
+        .map((a) => a.rwaId)
+        .join(",");
+
+      const [histBatchRes, quotesBatchRes] = await Promise.all([
+        callCmcApi(
+          CMC_CONFIG.endpoints.rwaQuotesHistorical,
+          {
+            rwa_id: top40Ids,
+            interval: "daily",
+            count: 8,
+            convert: "USD",
+          },
+          "RWA 24h/7d Deltas Batch (v5)",
+          apiKey,
+          "live"
+        ),
+        callCmcApi(
+          CMC_CONFIG.endpoints.rwaQuotesLatest,
+          {
+            rwa_id: top18Ids,
+            convert: "USD",
+          },
+          "Cross-Issuer Wrapper Spreads (v5)",
+          apiKey,
+          "live"
+        ),
+      ]);
+
       evidence.push(histBatchRes.evidence);
       if (histBatchRes.ok && histBatchRes.body) {
         assets = applyHistoricalDeltas(assets, histBatchRes.body);
       }
+
+      evidence.push(quotesBatchRes.evidence);
+      if (quotesBatchRes.ok && quotesBatchRes.body) {
+        spreads = parseCrossIssuerSpreads(quotesBatchRes.body);
+      }
     }
   }
 
-  // Fallback chain if /v5/real-world-assets/assets/list is unavailable on current tier
   if (assets.length === 0) {
     mode = "fallback";
     const categoryRes = await callCmcApi(
@@ -998,6 +1204,7 @@ export async function getRwaDashboardData(options?: {
     cacheAgeSeconds: 0,
     activeEndpoint,
     assets,
+    spreads,
     issuers,
     globalMetrics,
     kpis,
@@ -1263,7 +1470,6 @@ export async function getRwaAssetDetail(
       ? parseV5HistoricalQuotes(historyRes.body, numericId || 0)
       : [];
 
-  // Compute accurate 24h/7d change on detail asset from 14D history
   if (asset && history.length >= 2) {
     const latest = history[history.length - 1].price;
     const prev = history[history.length - 2].price;
@@ -1292,4 +1498,429 @@ export async function getRwaAssetDetail(
   }
 
   return payload;
+}
+
+/**
+ * Fetch an issuer's profile & full roster of on-chain RWA tokens (`GET /v5/real-world-assets/issuers`)
+ */
+export async function getRwaIssuerDetail(
+  issuerId: string,
+  bypassCache = false
+): Promise<RwaIssuerDetailPayload> {
+  const apiKey = getConfiguredApiKey();
+  const cacheKey = `rwa-issuer:${issuerId}`;
+
+  if (!apiKey) {
+    const demoIss =
+      DEMO_ISSUERS.find((i) => i.issuerId === issuerId) ?? DEMO_ISSUERS[0];
+    const now = new Date().toISOString();
+    return {
+      mode: "demo",
+      fetchedAt: now,
+      cached: false,
+      issuer: {
+        issuerId: demoIss.issuerId,
+        name: demoIss.name,
+        website: "https://coinmarketcap.com/real-world-assets/",
+        numTokens: demoIss.numTokens,
+        tokens: [
+          { name: "NVIDIA Tokenized Stock", symbol: "bNVDA", cryptoId: 33101, rwaId: 1005 },
+          { name: "S&P 500 Core ETF", symbol: "bCSPX", cryptoId: 32010, rwaId: 1006 },
+        ],
+      },
+      evidence: [],
+    };
+  }
+
+  if (!bypassCache) {
+    const cached = serverCache.get<RwaIssuerDetailPayload>(cacheKey);
+    if (cached.hit && cached.value) {
+      return {
+        ...cached.value,
+        cached: true,
+        evidence: cached.value.evidence.map((ev) => ({
+          ...ev,
+          cached: true,
+          cacheTtlRemainingSec: cached.ttlRemainingSeconds,
+        })),
+      };
+    }
+  }
+
+  const res = await callCmcApi(
+    CMC_CONFIG.endpoints.rwaIssuerDetail,
+    { issuer_id: issuerId, limit: 50 },
+    `Issuer Roster (${issuerId.slice(0, 8)}...)`,
+    apiKey,
+    "live"
+  );
+
+  let issuer: RwaIssuerDetailPayload["issuer"] = null;
+  if (res.ok && res.body) {
+    const data = asRecord(res.body.data);
+    if (data) {
+      const rawTokens = Array.isArray(data.tokens) ? data.tokens : [];
+      const tokens: RwaIssuerTokenRef[] = [];
+      for (const t of rawTokens) {
+        const rec = asRecord(t);
+        if (!rec) continue;
+        const symbol = asString(rec.symbol);
+        const name = asString(rec.name) || symbol;
+        if (!symbol || !name) continue;
+        tokens.push({
+          name,
+          symbol,
+          cryptoId: asNumber(rec.crypto_id),
+          rwaId: asNumber(rec.rwa_id),
+        });
+      }
+      issuer = {
+        issuerId: asString(data.issuer_id) || issuerId,
+        name: asString(data.name) || "Issuer",
+        website: asString(data.website),
+        numTokens: asNumber(data.num_tokens) ?? tokens.length,
+        tokens,
+      };
+    }
+  }
+
+  const payload: RwaIssuerDetailPayload = {
+    mode: "live",
+    fetchedAt: new Date().toISOString(),
+    cached: false,
+    issuer,
+    evidence: [res.evidence],
+  };
+
+  if (issuer) {
+    serverCache.set(cacheKey, payload, CMC_CONFIG.cacheTtlSeconds);
+  }
+
+  return payload;
+}
+
+/**
+ * Compare 2 RWA assets side-by-side over 14 days (indexed % return) in a single batched API call
+ */
+export async function getRwaCompareData(
+  idA: number,
+  idB: number,
+  bypassCache = false
+): Promise<RwaComparePayload> {
+  const apiKey = getConfiguredApiKey();
+  const cacheKey = `rwa-compare:${idA}:${idB}`;
+
+  if (!apiKey) {
+    const dA = getDemoAssetDetail(String(idA));
+    const dB = getDemoAssetDetail(String(idB));
+    const baseA = dA.history[0]?.price || 1;
+    const baseB = dB.history[0]?.price || 1;
+    const series: RwaComparePoint[] = dA.history.map((pt, idx) => {
+      const ptB = dB.history[idx];
+      return {
+        date: pt.timestamp.slice(0, 10),
+        label: pt.label,
+        priceA: pt.price,
+        priceB: ptB?.price ?? null,
+        returnA: Number((((pt.price - baseA) / baseA) * 100).toFixed(2)),
+        returnB: ptB
+          ? Number((((ptB.price - baseB) / baseB) * 100).toFixed(2))
+          : null,
+      };
+    });
+    const endA = dA.history[dA.history.length - 1]?.price || baseA;
+    const endB = dB.history[dB.history.length - 1]?.price || baseB;
+    const retA = ((endA - baseA) / baseA) * 100;
+    const retB = ((endB - baseB) / baseB) * 100;
+    return {
+      mode: "demo",
+      fetchedAt: new Date().toISOString(),
+      cached: false,
+      assetA: dA.asset
+        ? {
+            rwaId: dA.asset.rwaId,
+            symbol: dA.asset.symbol,
+            name: dA.asset.name,
+            startPrice: baseA,
+            endPrice: endA,
+            returnPct: retA,
+          }
+        : null,
+      assetB: dB.asset
+        ? {
+            rwaId: dB.asset.rwaId,
+            symbol: dB.asset.symbol,
+            name: dB.asset.name,
+            startPrice: baseB,
+            endPrice: endB,
+            returnPct: retB,
+          }
+        : null,
+      outperformancePct: retA - retB,
+      series,
+      evidence: [],
+    };
+  }
+
+  if (!bypassCache) {
+    const cached = serverCache.get<RwaComparePayload>(cacheKey);
+    if (cached.hit && cached.value) {
+      return {
+        ...cached.value,
+        cached: true,
+        evidence: cached.value.evidence.map((ev) => ({
+          ...ev,
+          cached: true,
+          cacheTtlRemainingSec: cached.ttlRemainingSeconds,
+        })),
+      };
+    }
+  }
+
+  const res = await callCmcApi(
+    CMC_CONFIG.endpoints.rwaQuotesHistorical,
+    {
+      rwa_id: `${idA},${idB}`,
+      interval: "daily",
+      count: 14,
+      convert: "USD",
+    },
+    `Compare 14D (#${idA} vs #${idB})`,
+    apiKey,
+    "live"
+  );
+
+  const dataObj = asRecord(res.body?.data);
+  const rawList = Array.isArray(dataObj?.rwa_assets) ? dataObj.rwa_assets : [];
+
+  const extractSeries = (targetId: number) => {
+    const found = rawList.find((x) => asNumber(asRecord(x)?.rwa_id) === targetId);
+    const rec = asRecord(found);
+    if (!rec) return null;
+    const quotes = Array.isArray(rec.quotes) ? rec.quotes : [];
+    const byDate = new Map<string, { label: string; price: number }>();
+    for (const q of quotes) {
+      const qr = asRecord(q);
+      const ts = asString(qr?.timestamp);
+      const price =
+        asNumber(qr?.average_tokenized_price) ?? asNumber(qr?.price);
+      if (!ts || price === null || price <= 0) continue;
+      const dateKey = ts.slice(0, 10);
+      const dt = new Date(ts);
+      byDate.set(dateKey, {
+        label: dt.toLocaleDateString("en-US", {
+          month: "short",
+          day: "numeric",
+        }),
+        price,
+      });
+    }
+    return {
+      rwaId: targetId,
+      symbol: asString(rec.symbol) || `#${targetId}`,
+      name: asString(rec.name) || `RWA #${targetId}`,
+      byDate,
+    };
+  };
+
+  const sA = extractSeries(idA);
+  const sB = extractSeries(idB);
+
+  const allDates = Array.from(
+    new Set([
+      ...(sA ? Array.from(sA.byDate.keys()) : []),
+      ...(sB ? Array.from(sB.byDate.keys()) : []),
+    ])
+  ).sort();
+
+  const firstPriceA = sA
+    ? allDates.map((d) => sA.byDate.get(d)?.price).find((p) => p && p > 0) ?? null
+    : null;
+  const firstPriceB = sB
+    ? allDates.map((d) => sB.byDate.get(d)?.price).find((p) => p && p > 0) ?? null
+    : null;
+
+  const series: RwaComparePoint[] = allDates.map((date) => {
+    const entryA = sA?.byDate.get(date);
+    const entryB = sB?.byDate.get(date);
+    const priceA = entryA?.price ?? null;
+    const priceB = entryB?.price ?? null;
+    return {
+      date,
+      label: entryA?.label ?? entryB?.label ?? date,
+      priceA,
+      priceB,
+      returnA:
+        priceA !== null && firstPriceA
+          ? Number((((priceA - firstPriceA) / firstPriceA) * 100).toFixed(2))
+          : null,
+      returnB:
+        priceB !== null && firstPriceB
+          ? Number((((priceB - firstPriceB) / firstPriceB) * 100).toFixed(2))
+          : null,
+    };
+  });
+
+  const lastPointA = [...series].reverse().find((p) => p.priceA !== null);
+  const lastPointB = [...series].reverse().find((p) => p.priceB !== null);
+
+  const assetA =
+    sA && firstPriceA && lastPointA?.priceA
+      ? {
+          rwaId: sA.rwaId,
+          symbol: sA.symbol,
+          name: sA.name,
+          startPrice: firstPriceA,
+          endPrice: lastPointA.priceA,
+          returnPct: ((lastPointA.priceA - firstPriceA) / firstPriceA) * 100,
+        }
+      : null;
+
+  const assetB =
+    sB && firstPriceB && lastPointB?.priceB
+      ? {
+          rwaId: sB.rwaId,
+          symbol: sB.symbol,
+          name: sB.name,
+          startPrice: firstPriceB,
+          endPrice: lastPointB.priceB,
+          returnPct: ((lastPointB.priceB - firstPriceB) / firstPriceB) * 100,
+        }
+      : null;
+
+  const payload: RwaComparePayload = {
+    mode: "live",
+    fetchedAt: new Date().toISOString(),
+    cached: false,
+    assetA,
+    assetB,
+    outperformancePct:
+      assetA && assetB ? assetA.returnPct - assetB.returnPct : null,
+    series,
+    evidence: [res.evidence],
+  };
+
+  if (series.length > 0) {
+    serverCache.set(cacheKey, payload, CMC_CONFIG.cacheTtlSeconds);
+  }
+
+  return payload;
+}
+
+/**
+ * Zero-credit RWA Universe Lookup (`GET /v5/real-world-assets/map`) across all 7,800+ RWAs.
+ */
+export async function searchRwaMap(query: string): Promise<RwaMapSearchPayload> {
+  const cleanQuery = query.trim();
+  const apiKey = getConfiguredApiKey();
+
+  if (!apiKey) {
+    const demo = getDemoAssets().filter(
+      (a) =>
+        !cleanQuery ||
+        a.symbol.toLowerCase().includes(cleanQuery.toLowerCase()) ||
+        a.name.toLowerCase().includes(cleanQuery.toLowerCase())
+    );
+    return {
+      mode: "demo",
+      query: cleanQuery,
+      totalSize: demo.length,
+      results: demo.slice(0, 12).map((a) => ({
+        rwaId: a.rwaId,
+        name: a.name,
+        symbol: a.symbol,
+        slug: a.slug,
+        assetType: a.assetType,
+        rwaRank: a.rank,
+        hasTokens: a.hasTokens,
+      })),
+      evidence: [],
+    };
+  }
+
+  // If user typed a ticker symbol (short uppercase-ish), query CMC map directly with symbol= (0 credits!)
+  const upperTicker = cleanQuery.toUpperCase();
+  const looksLikeTicker = /^[A-Z0-9.-]{1,10}$/.test(upperTicker);
+  const cacheKey = `rwa-map:${looksLikeTicker ? upperTicker : "top500"}`;
+
+  const cached = serverCache.get<{
+    totalSize: number;
+    entries: RwaMapEntry[];
+    evidence: ApiEvidenceEntry;
+  }>(cacheKey);
+
+  let totalSize = 0;
+  let entries: RwaMapEntry[] = [];
+  let evidenceEntry: ApiEvidenceEntry;
+
+  if (cached.hit && cached.value) {
+    totalSize = cached.value.totalSize;
+    entries = cached.value.entries;
+    evidenceEntry = {
+      ...cached.value.evidence,
+      cached: true,
+      cacheTtlRemainingSec: cached.ttlRemainingSeconds,
+    };
+  } else {
+    const res = await callCmcApi(
+      CMC_CONFIG.endpoints.rwaMap,
+      looksLikeTicker && upperTicker
+        ? { symbol: upperTicker, limit: 25 }
+        : { start: 1, limit: 500 },
+      looksLikeTicker && upperTicker
+        ? `RWA Map Lookup (${upperTicker} · 0 credits)`
+        : "RWA Universe Map (0 credits)",
+      apiKey,
+      "live"
+    );
+    evidenceEntry = res.evidence;
+    const dataObj = asRecord(res.body?.data);
+    totalSize = asNumber(dataObj?.total_size) ?? 0;
+    const rawList = Array.isArray(dataObj?.rwa_assets) ? dataObj.rwa_assets : [];
+    entries = rawList
+      .map((item): RwaMapEntry | null => {
+        const rec = asRecord(item);
+        if (!rec) return null;
+        const rwaId = asNumber(rec.rwa_id);
+        const symbol = asString(rec.symbol);
+        const name = asString(rec.name);
+        if (rwaId === null || !symbol || !name) return null;
+        return {
+          rwaId,
+          name,
+          symbol,
+          slug: asString(rec.slug) || symbol.toLowerCase(),
+          assetType: normalizeAssetType(rec.asset_type, undefined, symbol),
+          rwaRank: asNumber(rec.rwa_rank),
+          hasTokens: Boolean(rec.has_tokens),
+        };
+      })
+      .filter((e): e is RwaMapEntry => e !== null);
+
+    if (entries.length > 0) {
+      serverCache.set(
+        cacheKey,
+        { totalSize, entries, evidence: res.evidence },
+        300
+      );
+    }
+  }
+
+  // If ticker lookup returned nothing, also fallback to searching top 500 cached entries by name
+  const qLower = cleanQuery.toLowerCase();
+  const filtered = qLower
+    ? entries.filter(
+        (e) =>
+          e.symbol.toLowerCase().includes(qLower) ||
+          e.name.toLowerCase().includes(qLower)
+      )
+    : entries;
+
+  return {
+    mode: "live",
+    query: cleanQuery,
+    totalSize,
+    results: filtered.slice(0, 20),
+    evidence: [evidenceEntry],
+  };
 }

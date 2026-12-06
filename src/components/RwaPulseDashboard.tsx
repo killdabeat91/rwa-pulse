@@ -5,7 +5,9 @@ import { AlertTriangle, X } from "lucide-react";
 import { ApiEvidenceDrawer } from "./ApiEvidenceDrawer";
 import { AssetDetailDrawer } from "./AssetDetailDrawer";
 import { DashboardHeader } from "./DashboardHeader";
+import { IssuerDetailDrawer } from "./IssuerDetailDrawer";
 import { KpiCards } from "./KpiCards";
+import { RwaAlphaLab } from "./RwaAlphaLab";
 import { RwaCharts } from "./RwaCharts";
 import { RwaScreenerTable } from "./RwaScreenerTable";
 import type {
@@ -22,6 +24,7 @@ function DashboardSkeleton() {
         <div className="h-[340px] animate-pulse rounded-lg border border-zinc-800/80 bg-[#11141B] lg:col-span-7" />
         <div className="h-[340px] animate-pulse rounded-lg border border-zinc-800/80 bg-[#11141B] lg:col-span-5" />
       </div>
+      <div className="h-[260px] animate-pulse rounded-lg border border-zinc-800/80 bg-[#11141B]" />
       <div className="h-[420px] animate-pulse rounded-lg border border-zinc-800/80 bg-[#11141B]" />
     </div>
   );
@@ -35,6 +38,10 @@ export function RwaPulseDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [selectedAsset, setSelectedAsset] = useState<RwaAsset | null>(null);
+  const [selectedIssuer, setSelectedIssuer] = useState<{
+    issuerId: string;
+    name: string;
+  } | null>(null);
   const [bannerDismissed, setBannerDismissed] = useState(false);
 
   const fetchDashboardPayload = useCallback(async (bypassCache: boolean) => {
@@ -97,8 +104,49 @@ export function RwaPulseDashboard() {
     setEvidenceLog((prev) => {
       const existingIds = new Set(prev.map((e) => e.id));
       const fresh = entries.filter((e) => !existingIds.has(e.id));
-      return [...prev, ...fresh].slice(-12);
+      return [...prev, ...fresh].slice(-16);
     });
+  }, []);
+
+  const handleSelectAssetById = useCallback(
+    (
+      rwaId: number,
+      fallback?: {
+        symbol: string;
+        name: string;
+        assetType?: RwaAsset["assetType"];
+      }
+    ) => {
+      const existing = data?.assets.find((a) => a.rwaId === rwaId);
+      if (existing) {
+        setSelectedAsset(existing);
+        return;
+      }
+      setSelectedAsset({
+        id: String(rwaId),
+        rwaId,
+        rank: 0,
+        name: fallback?.name ?? `RWA #${rwaId}`,
+        symbol: fallback?.symbol ?? `RWA`,
+        slug: String(rwaId),
+        assetType: fallback?.assetType ?? "other",
+        price: 0,
+        marketCap: 0,
+        volume24h: 0,
+        percentChange1h: null,
+        percentChange24h: 0,
+        percentChange7d: null,
+        liquidityRatio: 0,
+        hasTokens: true,
+        lastUpdated: new Date().toISOString(),
+        source: "cmc-v5-rwa",
+      });
+    },
+    [data]
+  );
+
+  const handleSelectIssuer = useCallback((issuerId: string, name: string) => {
+    setSelectedIssuer({ issuerId, name });
   }, []);
 
   return (
@@ -169,6 +217,15 @@ export function RwaPulseDashboard() {
               assets={data.assets}
               issuers={data.issuers}
               onSelectAsset={setSelectedAsset}
+              onSelectIssuer={handleSelectIssuer}
+            />
+
+            <RwaAlphaLab
+              assets={data.assets}
+              spreads={data.spreads}
+              onSelectAssetById={handleSelectAssetById}
+              onSelectIssuer={handleSelectIssuer}
+              onEvidenceReceived={handleAppendEvidence}
             />
 
             <RwaScreenerTable
@@ -182,8 +239,8 @@ export function RwaPulseDashboard() {
       <footer className="mt-8 border-t border-zinc-800/80 bg-[#0B0D11]">
         <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-2 px-4 py-4 text-[11px] text-zinc-500 sm:px-6">
           <span>
-            RWA Pulse · Data via CoinMarketCap Pro API v5 (Real-World Assets) &
-            v1 (Global Metrics)
+            RWA Pulse · 8 Live CoinMarketCap Pro API Endpoints (v5 Real-World
+            Assets + v1 Global Metrics)
           </span>
           <div className="flex items-center gap-3 font-mono">
             <span>Server-side proxy · 60s TTL</span>
@@ -201,6 +258,15 @@ export function RwaPulseDashboard() {
       <AssetDetailDrawer
         asset={selectedAsset}
         onClose={() => setSelectedAsset(null)}
+        onSelectIssuer={handleSelectIssuer}
+        onEvidenceReceived={handleAppendEvidence}
+        onOpenEvidence={() => setEvidenceOpen(true)}
+      />
+
+      <IssuerDetailDrawer
+        issuerTarget={selectedIssuer}
+        onClose={() => setSelectedIssuer(null)}
+        onSelectRwaById={handleSelectAssetById}
         onEvidenceReceived={handleAppendEvidence}
         onOpenEvidence={() => setEvidenceOpen(true)}
       />

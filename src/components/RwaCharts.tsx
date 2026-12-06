@@ -27,6 +27,7 @@ interface RwaChartsProps {
   assets: RwaAsset[];
   issuers: RwaIssuer[];
   onSelectAsset: (asset: RwaAsset) => void;
+  onSelectIssuer: (issuerId: string, name: string) => void;
 }
 
 type DistributionTab = "top5" | "assetClass" | "issuers";
@@ -127,7 +128,12 @@ function CustomPieTooltip({
   );
 }
 
-export function RwaCharts({ assets, issuers, onSelectAsset }: RwaChartsProps) {
+export function RwaCharts({
+  assets,
+  issuers,
+  onSelectAsset,
+  onSelectIssuer,
+}: RwaChartsProps) {
   const [dualAxis, setDualAxis] = useState(true);
   const [tab, setTab] = useState<DistributionTab>("top5");
 
@@ -392,9 +398,14 @@ export function RwaCharts({ assets, issuers, onSelectAsset }: RwaChartsProps) {
                   Math.round((issuer.numTokens / maxIssuerTokens) * 100)
                 );
                 return (
-                  <div key={issuer.issuerId} className="space-y-1">
+                  <button
+                    key={issuer.issuerId}
+                    type="button"
+                    onClick={() => onSelectIssuer(issuer.issuerId, issuer.name)}
+                    className="group block w-full cursor-pointer space-y-1 rounded px-1.5 py-1 text-left transition hover:bg-[#161B25]"
+                  >
                     <div className="flex items-center justify-between text-xs">
-                      <span className="truncate text-zinc-200">
+                      <span className="truncate text-zinc-200 group-hover:text-white">
                         <span className="mr-2 font-mono text-[11px] text-zinc-500">
                           {String(idx + 1).padStart(2, "0")}
                         </span>
@@ -410,7 +421,7 @@ export function RwaCharts({ assets, issuers, onSelectAsset }: RwaChartsProps) {
                         style={{ width: `${pct}%` }}
                       />
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Download,
   Search,
+  Star,
   X,
 } from "lucide-react";
 import {
@@ -33,7 +34,55 @@ type SortKey =
   | "volume24h"
   | "liquidityRatio";
 
-type FilterPill = "all" | "top_gainers" | "high_liquidity" | RwaAssetType;
+type FilterPill =
+  | "all"
+  | "watchlist"
+  | "top_gainers"
+  | "high_liquidity"
+  | RwaAssetType;
+
+const WATCHLIST_KEY = "rwa-pulse-watchlist-v1";
+const EMPTY_WATCHLIST_RAW = "[]";
+const watchlistListeners = new Set<() => void>();
+
+function subscribeWatchlist(cb: () => void) {
+  watchlistListeners.add(cb);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === WATCHLIST_KEY) cb();
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", onStorage);
+  }
+  return () => {
+    watchlistListeners.delete(cb);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("storage", onStorage);
+    }
+  };
+}
+
+function getWatchlistSnapshot(): string {
+  if (typeof window === "undefined") return EMPTY_WATCHLIST_RAW;
+  try {
+    return window.localStorage.getItem(WATCHLIST_KEY) ?? EMPTY_WATCHLIST_RAW;
+  } catch {
+    return EMPTY_WATCHLIST_RAW;
+  }
+}
+
+function toggleWatchlistId(id: string) {
+  if (typeof window === "undefined") return;
+  try {
+    const current: string[] = JSON.parse(getWatchlistSnapshot());
+    const set = new Set(current);
+    if (set.has(id)) set.delete(id);
+    else set.add(id);
+    window.localStorage.setItem(WATCHLIST_KEY, JSON.stringify(Array.from(set)));
+    watchlistListeners.forEach((fn) => fn());
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
 
 function SortIcon({
   column,
@@ -63,12 +112,26 @@ export function RwaScreenerTable({
   const [sortKey, setSortKey] = useState<SortKey>("marketCap");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
 
+  const watchlistRaw = useSyncExternalStore(
+    subscribeWatchlist,
+    getWatchlistSnapshot,
+    () => EMPTY_WATCHLIST_RAW
+  );
+
+  const watchlistSet = useMemo(() => {
+    try {
+      const parsed = JSON.parse(watchlistRaw);
+      return new Set<string>(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      return new Set<string>();
+    }
+  }, [watchlistRaw]);
+
   const maxMarketCap = useMemo(
     () => Math.max(1, ...assets.map((a) => a.marketCap)),
     [assets]
   );
 
-  // Dynamically expose only asset classes present in the active dataset
   const filterPills = useMemo(() => {
     const presentTypes = new Set<RwaAssetType>(assets.map((a) => a.assetType));
     const orderedTypes: RwaAssetType[] = [
@@ -81,6 +144,11 @@ export function RwaScreenerTable({
     ];
     const pills: Array<{ id: FilterPill; label: string }> = [
       { id: "all", label: "All" },
+      {
+        id: "watchlist",
+        label:
+          watchlistSet.size > 0 ? `Watchlist (${watchlistSet.size})` : "Watchlist",
+      },
       { id: "top_gainers", label: "Top Gainers" },
       { id: "high_liquidity", label: "High Liquidity" },
     ];
@@ -90,7 +158,7 @@ export function RwaScreenerTable({
       }
     }
     return pills;
-  }, [assets]);
+  }, [assets, watchlistSet.size]);
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -128,6 +196,9 @@ export function RwaScreenerTable({
         if (!matchesName && !matchesSymbol && !matchesType) return false;
       }
 
+      if (activePill === "watchlist") {
+        return watchlistSet.has(asset.id);
+      }
       if (activePill === "top_gainers") {
         return asset.percentChange24h > 0;
       }
@@ -146,7 +217,7 @@ export function RwaScreenerTable({
       const diff = Number(valA) - Number(valB);
       return sortDir === "asc" ? diff : -diff;
     });
-  }, [assets, search, activePill, sortKey, sortDir]);
+  }, [assets, search, activePill, sortKey, sortDir, watchlistSet]);
 
   const handleExportCsv = () => {
     const header = [
@@ -255,10 +326,11 @@ export function RwaScreenerTable({
 
       {/* Table */}
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[840px] border-collapse text-left text-xs">
+        <table className="w-full min-w-[860px] border-collapse text-left text-xs">
           <thead>
             <tr className="border-b border-zinc-800/90 bg-[#0D1016] text-[11px] font-medium uppercase tracking-[0.04em] text-zinc-500">
-              <th className="w-12 py-2.5 pl-4 pr-2">
+              <th className="w-9 py-2.5 pl-3 pr-1" aria-label="Watchlist" />
+              <th className="w-11 py-2.5 pl-1 pr-2">
                 <button
                   type="button"
                   onClick={() => handleSort("rank")}
@@ -360,14 +432,17 @@ export function RwaScreenerTable({
             {filteredAndSorted.length === 0 ? (
               <tr>
                 <td
-                  colSpan={8}
+                  colSpan={9}
                   className="py-10 text-center text-xs text-zinc-500"
                 >
-                  No RWA assets match the current filter.
+                  {activePill === "watchlist"
+                    ? "Your watchlist is empty. Click the star icon on any row to pin RWAs."
+                    : "No RWA assets match the current filter."}
                 </td>
               </tr>
             ) : (
               filteredAndSorted.map((asset, index) => {
+                const starred = watchlistSet.has(asset.id);
                 const typeMeta = ASSET_TYPE_META[asset.assetType];
                 const mcapBarPct = Math.max(
                   2,
@@ -384,7 +459,31 @@ export function RwaScreenerTable({
                     onClick={() => onSelectAsset(asset)}
                     className="group cursor-pointer transition hover:bg-[#161B25]"
                   >
-                    <td className="py-2.5 pl-4 pr-2 font-mono text-[11px] text-zinc-500 tabular-nums">
+                    <td className="py-2.5 pl-3 pr-1">
+                      <button
+                        type="button"
+                        aria-label={
+                          starred
+                            ? `Remove ${asset.symbol} from watchlist`
+                            : `Add ${asset.symbol} to watchlist`
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleWatchlistId(asset.id);
+                        }}
+                        className="cursor-pointer rounded p-1 text-zinc-600 transition hover:text-amber-400"
+                      >
+                        <Star
+                          className={`h-3.5 w-3.5 ${
+                            starred
+                              ? "fill-amber-400 text-amber-400"
+                              : "text-zinc-600 group-hover:text-zinc-500"
+                          }`}
+                        />
+                      </button>
+                    </td>
+
+                    <td className="py-2.5 pl-1 pr-2 font-mono text-[11px] text-zinc-500 tabular-nums">
                       {asset.rank}
                     </td>
 
