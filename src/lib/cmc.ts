@@ -59,7 +59,6 @@ export const CMC_CONFIG = {
 const PLACEHOLDER_KEYS = new Set([
   "",
   "your_api_key_here",
-  "dan_key_cua_ban_vao_day",
   "changeme",
   "replace_me",
   "test",

@@ -1,82 +1,60 @@
-# RWA Pulse — Real-World Assets Analytics Terminal
+# RWA Pulse
 
-> **CoinMarketCap API Hackathon Round 2** · Track: **Real World Assets (RWA)**
+Real-time market monitor and cross-issuer spread scanner for tokenized Real-World Assets (RWAs), built on the **CoinMarketCap Pro API v5 Real-World Assets** suite and Global Metrics API.
 
-**RWA Pulse** is an institutional dark-mode financial dashboard for tracking, screening, and benchmarking tokenized **Real-World Assets** (tokenized U.S. Treasuries, gold & commodities, equities, ETFs, currencies, and real estate) powered by the **CoinMarketCap Pro API v5 Real-World Assets** suite and Global Metrics API.
+- **Live Demo:** [https://rwa-pulse-eosin.vercel.app/](https://rwa-pulse-eosin.vercel.app/)
+- **Track:** Real World Assets (CoinMarketCap API Hackathon Round 2)
 
----
+![RWA Pulse Dashboard](docs/dashboard.png)
 
-## Key Features
+## Features
 
-- **4 Executive KPI Cards:**
-  1. **Total RWA Market Cap (USD)** — with real-time **% Share of Global Crypto Market Cap** benchmarked against CMC Global Metrics.
-  2. **Total 24h Trading Volume (USD)** — with aggregate `Vol / MCap` turnover ratio.
-  3. **Top 24h Gainer** — highest-performing RWA asset over 24 hours (clickable to inspect).
-  4. **Highest Liquidity Ratio** — identifies the most actively traded RWA asset by `24h Volume / Market Cap`.
-- **Interactive Recharts Analytics:**
-  - **Bar Chart:** Top 10 RWA Assets — Market Cap vs 24h Volume (with **Dual Axis / Shared Axis** toggle for clear comparison).
-  - **Donut & Issuers Breakdown:** Market share of **Top 5 RWA Assets vs Others**, switchable to **By Asset Class** (`government_security`, `commodity`, `stock`, `etf`, `currency`, `real_estate`) and **Top RWA Issuers** (`/v5/real-world-assets/issuers/list`).
-- **Real-World Assets Screener Table:**
-  - Columns: Rank, Asset Name & Symbol, Price (USD), 24h Change (%), 7d Change (%), Market Cap, 24h Volume, Vol/MCap Ratio.
-  - Instant search, ascending/descending sorting on every numeric column, quick filter pills (**All**, **Top Gainers**, **High Liquidity**, **Treasuries**, **Commodities**, **Equities**, **ETFs & Funds**), and one-click **CSV Export**.
-- **Asset Deep-Dive Slide-Over Drawer:**
-  - Click any row or chart bar to inspect **14-day tokenized price/market cap history**, **asset metadata**, and **underlying on-chain wrapper tokens & issuers** (e.g., `XAUt` by Tether & `PAXG` by Paxos under Gold).
-- **Cross-Issuer Wrapper Spread Radar (Actionable RWA Alpha):**
-  - Batches `/v5/real-world-assets/quotes/latest` across multi-issuer RWAs (`GOLD`, `NVDA`, `GOOGL`, `TSLA`, `LLY`, `JNJ`...) to surface live **cross-issuer pricing spreads in bps & %** (e.g., `XAUt` vs `PAXG` vs `XAUM` on Gold, or `NVDAB` vs `NVDAon` on Nvidia), visual dispersion tracks, and dominant issuer share — while automatically filtering non-1:1 denomination outliers (such as 1-gram gold `CGO`).
-- **Compare 2 Assets (14D Indexed % Return) & Zero-Credit 7,800+ RWA Map Lookup:**
-  - Compare any two RWAs over 14 days normalized to Day 1 (`0%`) using batched `/v5/real-world-assets/quotes/historical`, or resolve any ticker across all 7,811+ tracked RWAs using the zero-credit `/v5/real-world-assets/map` endpoint.
-- **Interactive Issuer Roster Drawer:**
-  - Click any issuer in the **Issuers** leaderboard, **Spread Radar**, or **Asset Deep-Dive Drawer** to inspect their live on-chain token roster via `/v5/real-world-assets/issuers` and navigate seamlessly between issuers and underlying RWAs.
-- **Personal Watchlist (`⭐`) & CSV Export:**
-  - Pin favorite RWAs locally (`localStorage`) and filter directly inside the sortable Screener Table.
-- **Live API Evidence Drawer (Verifiable API Proof):**
-  - Click **"View API Evidence"** in the header to inspect the exact CoinMarketCap Pro API URLs called server-side, HTTP Status (`200 OK`), round-trip latency (`ms`), CMC credit count, cache state, redacted headers (`X-CMC_PRO_API_KEY` hidden), copyable cURL command, and formatted live JSON preview.
+- **Market KPIs & Global Crypto Benchmark:** Tracks total tokenized RWA market cap, share of global crypto market cap, 24h volume, average turnover, top 24h gainer, and highest liquidity ratio (`24h Vol / MCap`).
+- **Top 10 Market Cap vs 24h Volume Chart:** Interactive Recharts bar chart with Dual Axis / Shared Axis toggle and per-asset tooltips.
+- **Market Share & Issuers Breakdown:** Donut view comparing Top 5 RWA assets vs Others, switchable to Asset Classes and the live RWA Issuers leaderboard.
+- **Cross-Issuer Wrapper Spread Radar:** Batches `/v5/real-world-assets/quotes/latest` to surface live pricing spreads (in `bps` and `%`) across tokenized wrappers issued by Paxos, Tether, Ondo, Backed, bStocks, Robinhood, and Republic. Non-1:1 unit denominations (such as 1-gram gold tokens vs 1-oz gold) are filtered out automatically.
+- **14D Two-Asset Comparison:** Indexed 14-day percentage return overlay for any two RWAs using a single batched `/v5/real-world-assets/quotes/historical` call.
+- **7,800+ RWA Universe Lookup (0 credits):** Resolves any ticker across CoinMarketCap's full RWA map via `/v5/real-world-assets/map`.
+- **Interactive Asset & Issuer Drawers:** Click any asset row for 14-day price/MCap charts, metadata, and individual on-chain wrapper metrics; click any issuer to inspect their full token roster via `/v5/real-world-assets/issuers`.
+- **Screener, Watchlist & CSV Export:** Search, sort by any numeric column, pin favorites (`localStorage`), filter by Watchlist / High Liquidity / Top Gainers / Asset Class, and export filtered views to CSV.
+- **Live API Evidence Inspector:** Displays every server-side CoinMarketCap endpoint URL, HTTP status, round-trip latency, credit cost, redacted headers, copyable cURL, and formatted JSON payload.
 
----
+![Live API Evidence Inspector](docs/api-evidence.png)
 
-## Security & Architecture
+## Architecture & Security
 
-- **Zero Client-Side Secret Exposure:** `CMC_API_KEY` is read strictly inside Next.js App Router Route Handlers (`src/app/api/cmc/.../route.ts`) and sent server-to-server via the `X-CMC_PRO_API_KEY` header.
-- **60-Second Server-Side In-Memory TTL Cache:** Prevents rate-limit exhaustion during demos and judging while supporting explicit live re-fetches via `?refresh=1`.
-- **Resilient Endpoint Configuration & Graceful Fallback:** All CMC endpoint paths live in `CMC_CONFIG` (`src/lib/cmc.ts`) and can be overridden via environment variables. If a lower API tier returns `403` on `/v5/real-world-assets/assets/list`, the server automatically falls back to `/v1/cryptocurrency/category` (RWA category) or `/v1/cryptocurrency/listings/latest` filtered to RWA tags/tokens — recording every attempt transparently in the API Evidence Drawer.
+- All CoinMarketCap requests execute strictly inside Next.js App Router Route Handlers (`src/app/api/cmc/.../route.ts`) using `process.env.CMC_API_KEY` via the `X-CMC_PRO_API_KEY` header. No API key is ever sent to the browser.
+- Responses are cached in-memory on the server with a 60-second TTL (`src/lib/cache.ts`) to stay well within rate limits while supporting on-demand bypass via `?refresh=1`.
+- Endpoint paths are centralized in `CMC_CONFIG` (`src/lib/cmc.ts`). If an API key lacks v5 RWA access, the server falls back automatically to `/v1/cryptocurrency/category` or `/v1/cryptocurrency/listings/latest`.
 
 ```text
-Browser UI (Next.js App Router Client)
-   │
-   ├── GET /api/cmc/rwa             ──▶ 60s TTL Cache ──▶ CoinMarketCap Pro API
-   │                                                       ├─ GET /v5/real-world-assets/assets/list
-   │                                                       ├─ GET /v5/real-world-assets/issuers/list
-   │                                                       └─ GET /v1/global-metrics/quotes/latest
-   │
-   ├── GET /api/cmc/rwa/[id]        ──▶ 60s TTL Cache ──▶ CoinMarketCap Pro API
-   │                                                       ├─ GET /v5/real-world-assets/quotes/latest
-   │                                                       ├─ GET /v5/real-world-assets/info
-   │                                                       └─ GET /v5/real-world-assets/quotes/historical
-   │
-   └── GET /api/cmc/global          ──▶ 60s TTL Cache ──▶ GET /v1/global-metrics/quotes/latest
+Client UI
+ ├─ GET /api/cmc/rwa          -> 60s cache -> /v5/real-world-assets/assets/list
+ │                                         -> /v5/real-world-assets/quotes/latest (batch spreads)
+ │                                         -> /v5/real-world-assets/quotes/historical (batch 24h/7d deltas)
+ │                                         -> /v5/real-world-assets/issuers/list
+ │                                         -> /v1/global-metrics/quotes/latest
+ ├─ GET /api/cmc/rwa/[id]     -> 60s cache -> /v5/real-world-assets/quotes/latest + /info + /quotes/historical
+ ├─ GET /api/cmc/issuer/[id]  -> 60s cache -> /v5/real-world-assets/issuers
+ ├─ GET /api/cmc/compare      -> 60s cache -> /v5/real-world-assets/quotes/historical (2-asset batch)
+ ├─ GET /api/cmc/map          -> 5m cache  -> /v5/real-world-assets/map (0 credits)
+ └─ GET /api/cmc/global       -> 60s cache -> /v1/global-metrics/quotes/latest
 ```
 
----
+## CoinMarketCap API Endpoints Used
 
-## CoinMarketCap Pro API Endpoints Integrated
-
-| # | Endpoint Path | Purpose in RWA Pulse | Plan / Notes |
+| # | Endpoint | Usage | Notes |
 |---|---|---|---|
-| 1 | `GET /v5/real-world-assets/assets/list` | Primary RWA screener, KPIs, Top 10 Bar Chart, Top 5 Donut Chart | 1 credit per 250 assets (`limit=150`) |
-| 2 | `GET /v5/real-world-assets/quotes/latest` | Batch **Cross-Issuer Wrapper Spread Radar** + per-asset wrapper tokens (`price`, `market_cap`, `issuer_name`) | 1 credit batched |
-| 3 | `GET /v5/real-world-assets/quotes/historical` | Batch live 24h & 7d `%` deltas, 14D asset history, and **Compare 2 Assets (14D)** chart | Daily interval time series |
-| 4 | `GET /v5/real-world-assets/issuers/list` | Top RWA Token Issuers leaderboard & wrapper counts | Powers clickable Issuers panel |
-| 5 | `GET /v5/real-world-assets/issuers` | Full on-chain token roster for any selected issuer | Interactive Issuer Detail Drawer |
-| 6 | `GET /v5/real-world-assets/info` | Static RWA metadata (description, sector, exchange, CIK, website) | Asset Deep-Dive Drawer |
-| 7 | `GET /v5/real-world-assets/map` | Universal ticker resolver across all 7,811+ tracked RWAs | **0 credits** (`elapsed: 3ms`) |
-| 8 | `GET /v1/global-metrics/quotes/latest` | Global crypto market cap & 24h volume benchmark | Computes **RWA Share of Global Crypto (%)** |
-| — | `GET /v1/cryptocurrency/category` & `/listings/latest` | Automatic fallback chain if a restricted API key lacks v5 RWA access | Transparently logged in API Evidence |
+| 1 | `GET /v5/real-world-assets/assets/list` | Primary RWA screener, KPIs, charts | 1 credit / 250 assets (`limit=150`) |
+| 2 | `GET /v5/real-world-assets/quotes/latest` | Batch Cross-Issuer Spread Radar & wrapper breakdown | 1 credit batched |
+| 3 | `GET /v5/real-world-assets/quotes/historical` | Live 24h/7d % changes, 14D detail chart, 2-asset compare | Daily interval |
+| 4 | `GET /v5/real-world-assets/issuers/list` | Top RWA Issuers leaderboard | Clickable directory |
+| 5 | `GET /v5/real-world-assets/issuers` | Per-issuer on-chain token roster | Loaded in Issuer Drawer |
+| 6 | `GET /v5/real-world-assets/info` | Asset description, sector, primary exchange, CIK, website | Loaded in Asset Drawer |
+| 7 | `GET /v5/real-world-assets/map` | Universal ticker lookup across 7,800+ RWAs | 0 credits (`elapsed: ~3ms`) |
+| 8 | `GET /v1/global-metrics/quotes/latest` | Global crypto market cap & 24h volume | Benchmarks RWA market share |
 
----
-
-## Sample Real JSON Response (`/v5/real-world-assets/assets/list`)
-
-Captured directly from `GET https://pro-api.coinmarketcap.com/v5/real-world-assets/assets/list?start=1&limit=25&convert=USD`:
+## Sample Response (`/v5/real-world-assets/assets/list`)
 
 ```json
 {
@@ -119,64 +97,41 @@ Captured directly from `GET https://pro-api.coinmarketcap.com/v5/real-world-asse
 }
 ```
 
----
+## Local Setup
 
-## Getting Started (Local Development)
-
-### 1. Install Dependencies
 ```bash
 npm install
-```
-
-### 2. Configure Environment Variables
-Copy `.env.example` to `.env.local` and add your free CoinMarketCap Pro API key from [coinmarketcap.com/api](https://coinmarketcap.com/api):
-
-```bash
 cp .env.example .env.local
 ```
 
+Add your CoinMarketCap Pro API key to `.env.local`:
+
 ```env
-CMC_API_KEY=your_real_cmc_api_key_here
+CMC_API_KEY=your_api_key_here
 ```
 
-> **Note:** `.env.local` is listed in `.gitignore` and will never be committed to Git. If `CMC_API_KEY` is left unset, the UI starts in a clearly labeled **Preview Mode** so you can inspect the layout immediately before adding your key.
+Start the dev server:
 
-### 3. Run the App
 ```bash
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000), click **"View API Evidence"** in the top right to verify live `200 OK` CoinMarketCap Pro API telemetry.
-
-### 4. Deploy to Vercel
-1. Push this repository to GitHub (double-check `.env.local` is NOT tracked).
-2. Import the repository in [Vercel](https://vercel.com/new).
-3. Add `CMC_API_KEY` in **Project Settings → Environment Variables**.
-4. Click **Deploy**.
-
----
+Open [http://localhost:3000](http://localhost:3000). For Vercel deployments, add `CMC_API_KEY` under **Project Settings -> Environment Variables**.
 
 ## CMC API Feedback
 
-Building **RWA Pulse** end-to-end against live CoinMarketCap Pro API v5 Real-World Assets endpoints (`HTTP 200 OK` across all 6 endpoints) gave us concrete engineering observations:
+### What worked well
+- **Canonical RWA grouping:** Separating the underlying asset (`rwa_id`) from individual on-chain wrappers (`XAUt`, `PAXG`, `XAUM`) while exposing per-token `price`, `market_cap`, `volume_24h`, and `issuer_name` in `/quotes/latest` makes cross-issuer analysis straightforward.
+- **Batching and latency:** Server-side `elapsed` times were consistently `3ms-25ms`. Supporting comma-separated `rwa_id` lists on `/quotes/latest` and `/quotes/historical`, plus `0`-credit lookups on `/map`, keeps credit usage very low.
+- **Consistent status envelope:** `status.elapsed`, `status.credit_count`, and `status.timestamp` across both v1 and v5 made request telemetry easy to instrument.
 
-### What Worked Well
-1. **Unified Asset vs Wrapper Token Attribution:** Grouping multiple on-chain wrappers (`XAUt`, `PAXG`, `XAUM`) under a single canonical `rwa_id` in `/v5/real-world-assets/assets/list` while exposing per-token `price`, `market_cap`, `volume_24h`, and `issuer_name` inside `/v5/real-world-assets/quotes/latest` solves one of the hardest normalization challenges in RWA analytics.
-2. **Efficient Batch Queries & Credit Economics:** Both `/assets/list` (`limit=150` = **1 credit**) and batched `/quotes/historical` (passing 40 comma-separated `rwa_id`s in a single call = **1 credit**) made it fast and economical to power an entire screener dashboard with sub-second response times (`elapsed: 4–25ms` server-side).
-3. **Consistent Telemetry Envelope:** Every endpoint consistently exposes `status.elapsed`, `status.credit_count`, and `status.timestamp`, making our **Live API Evidence Inspector** reliable and verifiable.
+### What could be improved
+- **Missing 24h / 7d percentage changes on `/assets/list`:** `/v5/real-world-assets/assets/list` returns price, tokenized market cap, and 24h volume, but omits `percent_change_24h` and `percent_change_7d`. We currently issue a second batched `/quotes/historical` request to compute those deltas.
+- **Sorting and filtering on `/assets/list`:** Default `rwa_rank` sorts by traditional underlying asset rank, so pages include entries with `$0` tokenized market cap. Adding `has_tokens=true` and `sort=tokenized_market_cap` query parameters would simplify screener pagination.
+- **Asset-type coverage:** In live testing, `commodity` and `stock` had active tokenized liquidity, while `government_security`, `currency`, and `real_estate` returned `total_size: 0`. Indexing tokenized Treasury products (`BUIDL`, `USYC`, `USDY`, `OUSG`) under `government_security` would round out the taxonomy.
+- **Wrapper unit multiplier metadata & info summary:** `tokens[]` in `/quotes/latest` mixes 1-gram gold tokens (`CGO` at ~$121) alongside 1-oz wrappers (`XAUt`/`PAXG` at ~$3,750) without a `denomination_ratio` field, requiring heuristic outlier filtering. Also, `/info` returns an 8KB+ Markdown FAQ in `about.description` without a short summary field, and v5 returns `error_code` as string `"0"` whereas v1 returns integer `0`.
+- **Startup-tier access to `/market-pairs/list`:** 7 of 8 v5 RWA endpoints returned `200 OK` on the Startup tier, while `/v5/real-world-assets/market-pairs/list` returned `403 Forbidden`. Allowing limited market-pair access on Startup would enable venue-level liquidity breakdown.
 
-### What Could Be Improved
-1. **Include `percent_change_24h` & `percent_change_7d` directly on `/v5/real-world-assets/assets/list`:** Currently `/assets/list` returns `average_tokenized_price`, `tokenized_market_cap`, and `tokenized_volume_24h`, but omits `percent_change_24h` and `percent_change_7d`. We worked around this by issuing a second batched `/v5/real-world-assets/quotes/historical` call to compute 24h and 7d deltas — adding those fields natively to `/assets/list` would halve dashboard request latency.
-2. **Add `sort=tokenized_market_cap` and `has_tokens=true` filters on `/assets/list`:** Default `rwa_rank` sorts by traditional underlying asset rank, so pages include untokenized entries with `$0` tokenized market cap (e.g., among the top 250 `etf` entries, almost none had active tokenized market cap yet). Server-side `has_tokens=true` + `sort=tokenized_market_cap` would make screener pagination dramatically cleaner.
-3. **Expand Coverage for `government_security`, `currency`, and `real_estate` `asset_type` filters:** In live testing, `commodity` (`total_size: 4`, led by Gold at `$4.59B`) and `stock` (123+ active tokenized equities) are richly populated, whereas `government_security`, `currency`, and `real_estate` returned `total_size: 0`. Indexing tokenized T-bills/money-market funds (`BUIDL`, `USYC`, `USDY`, `OUSG`, `BENJI`) under `government_security` would make the v5 RWA taxonomy complete.
-4. **Structured Short Summary on `/v5/real-world-assets/info` & Unit Denomination Metadata on `tokens[]`:** `about.description` returns a multi-section Markdown FAQ (8KB+), and `tokens[]` inside `/quotes/latest` mixes 1-gram gold wrappers (`CGO` at \$121) alongside 1-troy-oz wrappers (`XAUt`/`PAXG` at \$3,750) without a `unit_multiplier` field — adding a `denomination_ratio` field would make cross-issuer arbitrage calculations exact without heuristic outlier filtering.
-5. **Startup-Tier Access to `/v5/real-world-assets/market-pairs/list`:** While 7/8 v5 RWA endpoints returned `200 OK` on the hackathon Startup plan, `/market-pairs/list` returned `403 Forbidden`. Enabling limited CEX/DEX pair depth on Startup tier would unlock full venue-level RWA liquidity routing.
+## Stack
 
----
-
-## Tech Stack
-- **Framework:** Next.js 16 (App Router) + React 19 + TypeScript
-- **Styling:** Tailwind CSS v4 (Institutional Dark Mode)
-- **Charts:** Recharts (`BarChart`, `PieChart`, `AreaChart`)
-- **Icons:** Lucide React
-- **Data:** CoinMarketCap Pro API (`/v5/real-world-assets/*` & `/v1/global-metrics/*`)
+Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS v4 · Recharts · Lucide React
